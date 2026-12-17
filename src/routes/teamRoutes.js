@@ -12,6 +12,8 @@ router.use(protect, authorize(ROLES.DEPARTMENT), c.requirePic);
 
 router.get('/', c.listTeam);
 router.post('/', v.addTeamMember, validate, c.addMember);
+router.put('/:id', v.updateTeamMember, validate, c.updateMember);
+router.post('/:id/reset-password', v.mongoId(), validate, c.resetMemberPassword);
 router.patch('/:id/status', v.setStatus, validate, c.setMemberStatus);
 
 export default router;

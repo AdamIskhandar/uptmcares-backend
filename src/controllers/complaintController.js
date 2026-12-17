@@ -219,8 +219,10 @@ export const listComplaints = async (req, res) => {
     filter.department = department === 'unassigned' ? null : department;
   }
   // handler=me: complaints I am handling. handler=none: nobody has claimed them yet.
+  // handler=<staff id>: complaints that staff member is handling (still limited to what this user can see)
   if (handler === 'me') filter.handledBy = req.user._id;
   else if (handler === 'none') filter.handledBy = null;
+  else if (handler) filter.handledBy = handler;
   if (search) {
     const rx = new RegExp(escapeRegex(search), 'i');
     filter.$or = [{ title: rx }, { complaintNo: rx }, { location: rx }];

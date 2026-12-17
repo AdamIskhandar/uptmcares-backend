@@ -106,6 +106,12 @@ export default {
 
   // ---------- my team (department person in charge) ----------
   addTeamMember: [name, email(), phone],
+  updateTeamMember: [
+    mongoId(),
+    body('name').optional().trim().notEmpty().withMessage('Name is required').isLength({ max: 100 }),
+    body('email').optional().trim().isEmail().withMessage('Enter a valid email address').toLowerCase(),
+    phone,
+  ],
 
   // ---------- departments & categories ----------
   department: [
@@ -149,7 +155,10 @@ export default {
       .optional()
       .custom((v) => v === 'unassigned' || /^[a-f\d]{24}$/i.test(v))
       .withMessage('department must be an id or "unassigned"'),
-    query('handler').optional().isIn(['me', 'none']).withMessage('handler must be "me" or "none"'),
+    query('handler')
+      .optional()
+      .custom((v) => ['me', 'none'].includes(v) || /^[a-f\d]{24}$/i.test(v))
+      .withMessage('handler must be "me", "none" or a staff id'),
     dateQuery('from'),
     dateQuery('to'),
   ],
