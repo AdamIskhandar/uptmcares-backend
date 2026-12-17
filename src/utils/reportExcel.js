@@ -196,7 +196,7 @@ export default async function writeReportExcel(res, report, { generatedBy }) {
 
     const note = ws.getCell(row + 9, 1);
     ws.mergeCells(row + 9, 1, row + 9, 5);
-    note.value = 'Resolution rate = resolved ÷ (received − rejected). The other sheets break these figures down by department, category and month, and list every complaint.';
+    note.value = `Resolution rate = resolved ÷ (received − rejected). The other sheets break these figures down by ${report.byStaff ? 'staff member' : 'department'}, category and month, and list every complaint.`;
     note.font = { name: FONT, size: 9, italic: true, color: { argb: C.muted } };
     note.alignment = { wrapText: true, vertical: 'top' };
     ws.getRow(row + 9).height = 30;
@@ -250,7 +250,9 @@ export default async function writeReportExcel(res, report, { generatedBy }) {
     });
     ws.views = [{ state: 'frozen', ySplit: row, showGridLines: false }];
   };
-  groupSheet('By department', 'Performance by department', 'Department', report.byDepartment);
+  // One department: how each staff member did, instead of a one-row department sheet
+  if (report.byStaff) groupSheet('By staff', 'Performance by staff', 'Staff member', report.byStaff);
+  else groupSheet('By department', 'Performance by department', 'Department', report.byDepartment);
   groupSheet('By category', 'Complaints by category', 'Category', report.byCategory);
 
   // ---------- By month ----------
@@ -281,7 +283,7 @@ export default async function writeReportExcel(res, report, { generatedBy }) {
   {
     const { ws, row } = newSheet('Complaints', 'Complaint list', [16, 44, 16, 26, 14, 14, 14, 17, 10], { landscape: true });
     const rows = report.rows.map((c) => [
-      c.complaintNo, c.title, c.category, c.department, c.status,
+      c.complaintNo, c.title, c.category, report.byStaff ? c.handledBy : c.department, c.status,
       toLocalDate(c.submitted), toLocalDate(c.resolved) || '',
       (r) => ({ formula: `IF(G${r}="","",ROUND(G${r}-F${r},1))`, result: c.resolved ? Math.round(((new Date(c.resolved) - new Date(c.submitted)) / 86400000) * 10) / 10 : '' }),
       c.rating ?? '',
@@ -290,7 +292,7 @@ export default async function writeReportExcel(res, report, { generatedBy }) {
       { header: 'Complaint no.' },
       { header: 'Title' },
       { header: 'Category' },
-      { header: 'Department' },
+      { header: report.byStaff ? 'Handled by' : 'Department' },
       { header: 'Status', align: 'center' },
       { header: 'Submitted', align: 'right', numFmt: 'dd mmm yyyy' },
       { header: 'Resolved', align: 'right', numFmt: 'dd mmm yyyy' },

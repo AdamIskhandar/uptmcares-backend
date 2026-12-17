@@ -170,9 +170,18 @@ export default function writeReportPdf(res, report, { generatedBy, filterText })
     { title: 'Avg days', width: WIDTH - 448, align: 'right' },
   ];
 
-  sectionTitle('Performance by department');
-  drawTable(doc, groupCols('Department'), groupRows(report.byDepartment), { total: totalRow(report.byDepartment), ensureSpace });
+  // One department: show how each staff member did instead of a one-row department table
+  if (report.byStaff) {
+    ensureSpace(150); // keep the title with its table (header + a few rows)
+    sectionTitle('Performance by staff', 'Complaints grouped by the staff member who handled them');
+    drawTable(doc, groupCols('Staff member'), groupRows(report.byStaff), { total: totalRow(report.byStaff), ensureSpace });
+  } else {
+    ensureSpace(150); // keep the title with its table (header + a few rows)
+    sectionTitle('Performance by department');
+    drawTable(doc, groupCols('Department'), groupRows(report.byDepartment), { total: totalRow(report.byDepartment), ensureSpace });
+  }
 
+  ensureSpace(150); // keep the title with its table (header + a few rows)
   sectionTitle('Complaints by category');
   drawTable(doc, groupCols('Category'), groupRows(report.byCategory), { total: totalRow(report.byCategory), ensureSpace });
 
@@ -201,12 +210,12 @@ export default function writeReportPdf(res, report, { generatedBy, filterText })
         { title: 'No.', width: 66 },
         { title: 'Title', width: 128 },
         { title: 'Category', width: 60 },
-        { title: 'Department', width: 80 },
+        { title: report.byStaff ? 'Handled by' : 'Department', width: 80 },
         { title: 'Status', width: 54 },
         { title: 'Submitted', width: 61 },
         { title: 'Resolved', width: WIDTH - 449 },
       ],
-      report.rows.map((r) => [r.complaintNo, r.title, r.category, r.department, r.status, fmtDate(r.submitted), r.resolved ? fmtDate(r.resolved) : '-']),
+      report.rows.map((r) => [r.complaintNo, r.title, r.category, report.byStaff ? r.handledBy : r.department, r.status, fmtDate(r.submitted), r.resolved ? fmtDate(r.resolved) : '-']),
       { fontSize: 8, ensureSpace }
     );
   } else {

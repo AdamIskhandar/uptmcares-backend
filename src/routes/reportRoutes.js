@@ -7,7 +7,8 @@ import { ROLES } from '../config/constants.js';
 
 const router = Router();
 
-router.use(protect, authorize(ROLES.ADMIN));
+// Admins: every department. Departments: their own department only (enforced in the controller).
+router.use(protect, authorize(ROLES.ADMIN, ROLES.DEPARTMENT));
 
 router.get('/summary', v.report, validate, c.summary);
 router.get('/export', v.report, v.exportReport, validate, c.exportReport);
