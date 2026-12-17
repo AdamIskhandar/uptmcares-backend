@@ -57,6 +57,10 @@ userSchema.set('toJSON', {
     delete ret.resetPasswordExpires;
     delete ret.pushTokens;
     delete ret.__v;
+    // Set by the auth controller for department accounts (true = person in charge)
+    if (doc.$locals?.isPic !== undefined) ret.isPic = doc.$locals.isPic;
+    // Only used to work out isPic: not needed by the client
+    if (ret.department && typeof ret.department === 'object') delete ret.department.personInChargeEmail;
     return ret;
   },
 });

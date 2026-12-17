@@ -104,6 +104,9 @@ export default {
   ],
   setStatus: [mongoId(), body('isActive').isBoolean().withMessage('isActive must be true or false')],
 
+  // ---------- my team (department person in charge) ----------
+  addTeamMember: [name, email(), phone],
+
   // ---------- departments & categories ----------
   department: [
     body('name').trim().notEmpty().withMessage('Department name is required').isLength({ max: 100 }),
@@ -146,10 +149,12 @@ export default {
       .optional()
       .custom((v) => v === 'unassigned' || /^[a-f\d]{24}$/i.test(v))
       .withMessage('department must be an id or "unassigned"'),
+    query('handler').optional().isIn(['me', 'none']).withMessage('handler must be "me" or "none"'),
     dateQuery('from'),
     dateQuery('to'),
   ],
   categorize: [mongoId(), bodyId('category', 'category')],
+  setHandler: [mongoId(), bodyId('user', 'staff member')],
   assign: [mongoId(), bodyId('department', 'department'), body('remark').optional().trim().isLength({ max: 500 })],
   transfer: [
     mongoId(),

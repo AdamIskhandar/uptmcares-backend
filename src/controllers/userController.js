@@ -6,6 +6,7 @@ import { sendSuccess, getPagination, buildMeta, escapeRegex } from '../utils/res
 import { generateTempPassword } from '../utils/token.js';
 import sendEmail from '../utils/sendEmail.js';
 import { ROLES } from '../config/constants.js';
+import { releaseClaimsOf } from '../utils/departmentTeam.js';
 
 async function checkDepartment(role, departmentId) {
   if (role !== ROLES.DEPARTMENT) return undefined;
@@ -17,9 +18,10 @@ async function checkDepartment(role, departmentId) {
 
 // GET /api/users?role=&search=&isActive=&page=&limit=
 export const listUsers = async (req, res) => {
-  const { role, staffType, search, isActive } = req.query;
+  const { role, staffType, search, isActive, department } = req.query;
   const filter = {};
   if (role) filter.role = role;
+  if (department && /^[a-f\d]{24}$/i.test(department)) filter.department = department;
   if (staffType) filter.staffType = staffType;
   if (isActive === 'true' || isActive === 'false') filter.isActive = isActive === 'true';
   if (search) {
@@ -90,6 +92,7 @@ export const updateUser = async (req, res) => {
   }
 
   const nextRole = role || user.role;
+  const oldDepartment = user.department ? String(user.department) : null;
   if (nextRole === ROLES.DEPARTMENT) {
     user.department = await checkDepartment(nextRole, department || user.department);
   } else {
@@ -104,6 +107,11 @@ export const updateUser = async (req, res) => {
   user.staffType = user.role === ROLES.STAFF ? (staffType !== undefined ? staffType || undefined : user.staffType) : undefined;
 
   await user.save();
+  // Moved to another department (or no longer a department account): their open complaints
+  // go back to the old department's team to claim
+  if (oldDepartment && oldDepartment !== String(user.department || '')) {
+    await releaseClaimsOf(user._id, `Released: ${user.name} moved out of the department`);
+  }
   await user.populate('department', 'name');
   sendSuccess(res, { message: 'User updated', data: user });
 };
@@ -116,5 +124,9 @@ export const setUserStatus = async (req, res) => {
 
   user.isActive = req.body.isActive;
   await user.save();
+  // A deactivated department account can't finish its complaints: give them back to the team
+  if (!user.isActive && user.role === ROLES.DEPARTMENT) {
+    await releaseClaimsOf(user._id, `Released: ${user.name}'s account was deactivated`);
+  }
   sendSuccess(res, { message: user.isActive ? 'Account activated' : 'Account deactivated', data: user });
 };

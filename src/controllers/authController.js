@@ -6,6 +6,7 @@ import { signToken, createResetToken, hashToken } from '../utils/token.js';
 import sendEmail from '../utils/sendEmail.js';
 import { COMPLAINANT_ROLES } from '../config/constants.js';
 import { appPasswordLoginAllowed } from '../utils/google.js';
+import { isPicOf } from '../utils/departmentTeam.js';
 
 const RESET_MINUTES = 30;
 
@@ -14,8 +15,11 @@ const RESET_MINUTES = 30;
 const GOOGLE_ONLY = 'Students and staff sign in to the UPTMCares mobile app with their UPTM Google account.';
 const usesGoogle = (user) => COMPLAINANT_ROLES.includes(user.role) && !appPasswordLoginAllowed();
 
+// Adds the department name, and isPic (is this account its department's person in charge?)
+// so the web portal knows whether to show the "My team" page.
 async function populateUser(user) {
-  await user.populate('department', 'name');
+  await user.populate('department', 'name personInChargeEmail');
+  user.$locals.isPic = isPicOf(user, user.department);
   return user;
 }
 

@@ -2,22 +2,87 @@
 // Submitted -> Assigned -> In Progress -> Resolved -> Closed, or Rejected by the admin.
 // A Resolved complaint can go back to In Progress if the complainant says it is not fixed (reopen),
 // until they rate it: rating closes it for good.
+//
+// Inside a department, one staff member claims a complaint (handledBy). After that only they can
+// update it, so two people never work on the same complaint. The department's person in charge (PIC)
+// or an admin can give it to someone else. Acting on a complaint nobody has claimed claims it.
 import Complaint from '../models/Complaint.js';
 import Category from '../models/Category.js';
 import Department from '../models/Department.js';
+import User from '../models/User.js';
 import ApiError from '../utils/ApiError.js';
 import { sendSuccess, getPagination, buildMeta, escapeRegex } from '../utils/response.js';
 import generateComplaintNo from '../utils/complaintNo.js';
 import notify from '../utils/notify.js';
 import { emailAdminsNewComplaint, emailDepartmentAssigned, emailComplainant } from '../utils/complaintEmails.js';
 import { saveEvidence, deleteEvidence } from '../utils/evidenceStorage.js';
+import { loadPic } from '../utils/departmentTeam.js';
 import { ROLES, STATUS, STATUS_FLOW, NOTIFICATION_TYPES as N } from '../config/constants.js';
 
-const LIST_FIELDS = 'complaintNo title status location category complainant department createdAt updatedAt assignedAt resolvedAt';
+const LIST_FIELDS = 'complaintNo title status location category complainant department handledBy claimedAt createdAt updatedAt assignedAt resolvedAt';
 
 const isAdmin = (u) => u.role === ROLES.ADMIN;
 const isDept = (u) => u.role === ROLES.DEPARTMENT;
 const isComplainant = (u) => u.role === ROLES.STUDENT || u.role === ROLES.STAFF;
+const sameId = (a, b) => Boolean(a && b) && String(a._id || a) === String(b._id || b);
+
+// Only open complaints that are with a department can be claimed
+const CLAIMABLE = [STATUS.ASSIGNED, STATUS.IN_PROGRESS];
+
+// Who at the department hears about a complaint: the staff member handling it,
+// or the whole department while nobody has claimed it.
+function deptRecipients(complaint) {
+  if (complaint.handledBy) return complaint.handledBy._id || complaint.handledBy;
+  return complaint.department ? { department: complaint.department._id || complaint.department } : null;
+}
+
+async function handlerName(complaint) {
+  if (!complaint.handledBy) return null;
+  if (complaint.handledBy.name) return complaint.handledBy.name;
+  const u = await User.findById(complaint.handledBy).select('name');
+  return u?.name || 'Another staff member';
+}
+
+// Department staff may work on a complaint that is theirs or that nobody has claimed yet.
+// With picOverride the department's person in charge may too (used for chat and transfer).
+// Admins can always act.
+async function checkHandler(complaint, user, { picOverride = false } = {}) {
+  if (!isDept(user) || !complaint.handledBy || sameId(complaint.handledBy, user._id)) return;
+  if (picOverride && (await loadPic(user)).isPic) return;
+  const name = await handlerName(complaint);
+  throw ApiError.forbidden(
+    `${name} is handling this complaint, so only they can update it. Your person in charge can give it to someone else.`
+  );
+}
+
+// Claims the complaint for `user` in one database step, only if nobody has claimed it.
+// Two staff pressing Claim at the same moment: the first wins, the second gets null.
+async function claimAtomic(complaint, user) {
+  const now = new Date();
+  return Complaint.findOneAndUpdate(
+    { _id: complaint._id, department: user.department, status: { $in: CLAIMABLE }, handledBy: null },
+    {
+      $set: { handledBy: user._id, claimedAt: now },
+      $push: { timeline: { status: complaint.status, remark: `Claimed by ${user.name}`, by: user._id, at: now } },
+    },
+    { new: true }
+  );
+}
+
+async function claimedFirstError(id) {
+  const fresh = await Complaint.findById(id).populate('handledBy', 'name');
+  return ApiError.conflict(`${fresh?.handledBy?.name || 'Another staff member'} claimed this complaint first`);
+}
+
+// Department staff who start work on or resolve an unclaimed complaint take it on at the same time.
+// Returns the complaint to carry on with (a fresh copy when it was just claimed).
+async function claimForAction(complaint, user) {
+  await checkHandler(complaint, user);
+  if (!isDept(user) || complaint.handledBy) return complaint;
+  const claimed = await claimAtomic(complaint, user);
+  if (!claimed) throw await claimedFirstError(complaint._id);
+  return claimed;
+}
 
 // Which complaints a user may see: admins all, departments their own, complainants their own.
 function scopeFor(user) {
@@ -37,6 +102,7 @@ async function populateDetail(complaint) {
   await complaint.populate([
     { path: 'category', select: 'name' },
     { path: 'department', select: 'name email' },
+    { path: 'handledBy', select: 'name email' },
     { path: 'complainant', select: 'name email role staffType idNumber phone' },
     { path: 'timeline.by', select: 'name role' },
     { path: 'responses.by', select: 'name role' },
@@ -144,7 +210,7 @@ export const createComplaint = async (req, res) => {
 // GET /api/complaints?status=&category=&department=&search=&from=&to=&page=&limit=&sort=
 // Admin: all. Department: assigned to them. Student/staff: their own.
 export const listComplaints = async (req, res) => {
-  const { status, category, department, search, from, to, sort } = req.query;
+  const { status, category, department, handler, search, from, to, sort } = req.query;
   const filter = { ...scopeFor(req.user) };
 
   if (status) filter.status = status;
@@ -152,6 +218,9 @@ export const listComplaints = async (req, res) => {
   if (department && isAdmin(req.user)) {
     filter.department = department === 'unassigned' ? null : department;
   }
+  // handler=me: complaints I am handling. handler=none: nobody has claimed them yet.
+  if (handler === 'me') filter.handledBy = req.user._id;
+  else if (handler === 'none') filter.handledBy = null;
   if (search) {
     const rx = new RegExp(escapeRegex(search), 'i');
     filter.$or = [{ title: rx }, { complaintNo: rx }, { location: rx }];
@@ -176,6 +245,7 @@ export const listComplaints = async (req, res) => {
       .select(LIST_FIELDS)
       .populate('category', 'name')
       .populate('department', 'name')
+      .populate('handledBy', 'name')
       .populate('complainant', 'name role staffType')
       .sort(sortBy)
       .skip(pg.skip)
@@ -234,6 +304,9 @@ export const assign = async (req, res) => {
 
   const reassigned = Boolean(complaint.department);
   complaint.department = dept._id;
+  // The new department decides who handles it
+  complaint.handledBy = null;
+  complaint.claimedAt = undefined;
   complaint.assignedAt = new Date();
   complaint.autoAssigned = false;
   if (complaint.status === STATUS.SUBMITTED) complaint.status = STATUS.ASSIGNED;
@@ -280,6 +353,7 @@ export const transfer = async (req, res) => {
   if (![STATUS.ASSIGNED, STATUS.IN_PROGRESS].includes(complaint.status)) {
     throw ApiError.badRequest(`A complaint that is ${complaint.status} cannot be transferred`);
   }
+  await checkHandler(complaint, req.user, { picOverride: true });
 
   const target = await Department.findOne({ _id: req.body.department, isActive: true });
   if (!target) throw ApiError.badRequest('Choose an active department');
@@ -289,6 +363,8 @@ export const transfer = async (req, res) => {
   const reason = req.body.reason;
 
   complaint.department = target._id;
+  complaint.handledBy = null; // the new department decides who handles it
+  complaint.claimedAt = undefined;
   complaint.status = STATUS.ASSIGNED;
   complaint.assignedAt = new Date();
   complaint.autoAssigned = false;
@@ -332,11 +408,128 @@ export const transfer = async (req, res) => {
   sendSuccess(res, { message: `Transferred to ${target.name}`, data: complaint });
 };
 
+// PATCH /api/complaints/:id/claim  (department staff)
+// "I'll handle this one". Only works while nobody has claimed it, so two staff can't take the same complaint.
+export const claim = async (req, res) => {
+  const complaint = await findVisible(req.params.id, req.user); // departments only see their own
+  if (!CLAIMABLE.includes(complaint.status)) {
+    throw ApiError.badRequest(`A complaint that is ${complaint.status} cannot be claimed`);
+  }
+  if (complaint.handledBy) {
+    if (sameId(complaint.handledBy, req.user._id)) throw ApiError.badRequest('You are already handling this complaint');
+    throw ApiError.conflict(`${await handlerName(complaint)} is already handling this complaint`);
+  }
+
+  const claimed = await claimAtomic(complaint, req.user);
+  if (!claimed) throw await claimedFirstError(complaint._id);
+
+  await populateDetail(claimed);
+  sendSuccess(res, { message: 'You are now handling this complaint', data: claimed });
+};
+
+// PATCH /api/complaints/:id/release  (the staff member handling it, their PIC, or an admin)
+// Gives the complaint back to the department so someone else can claim it.
+export const release = async (req, res) => {
+  const complaint = await findVisible(req.params.id, req.user);
+  if (!CLAIMABLE.includes(complaint.status)) {
+    throw ApiError.badRequest(`A complaint that is ${complaint.status} cannot be released`);
+  }
+  if (!complaint.handledBy) throw ApiError.badRequest('Nobody is handling this complaint yet');
+
+  const mine = sameId(complaint.handledBy, req.user._id);
+  if (!mine && isDept(req.user) && !(await loadPic(req.user)).isPic) {
+    throw ApiError.forbidden('Only the staff member handling it or your person in charge can release this complaint');
+  }
+
+  const previous = complaint.handledBy;
+  const previousName = await handlerName(complaint);
+  complaint.handledBy = null;
+  complaint.claimedAt = undefined;
+  complaint.timeline.push({
+    status: complaint.status,
+    remark: mine ? `${req.user.name} released it for someone else to take` : `Taken off ${previousName} by ${req.user.name}`,
+    by: req.user._id,
+  });
+  await complaint.save();
+
+  // Everyone in the department can see it is free to claim
+  await notify({ department: complaint.department }, {
+    type: N.ASSIGNED,
+    title: 'Complaint available to claim',
+    message: `${complaint.complaintNo}: ${complaint.title}`,
+    complaint: complaint._id,
+  });
+  if (!mine) {
+    await notify(previous, {
+      type: N.ASSIGNED,
+      title: 'A complaint was taken off you',
+      message: `${complaint.complaintNo} was released by ${req.user.name}`,
+      complaint: complaint._id,
+    });
+  }
+
+  await populateDetail(complaint);
+  sendSuccess(res, { message: 'Released. Anyone in the department can claim it now.', data: complaint });
+};
+
+// PATCH /api/complaints/:id/handler  (the department's person in charge, or an admin) { user }
+// Gives the complaint to a staff member of its department, e.g. when the handler is on leave.
+export const setHandler = async (req, res) => {
+  const complaint = await findVisible(req.params.id, req.user);
+  if (!CLAIMABLE.includes(complaint.status)) {
+    throw ApiError.badRequest(`A complaint that is ${complaint.status} cannot be given to someone else`);
+  }
+  if (!complaint.department) throw ApiError.badRequest('Assign the complaint to a department first');
+  if (isDept(req.user) && !(await loadPic(req.user)).isPic) {
+    throw ApiError.forbidden("Only your department's person in charge can give a complaint to someone");
+  }
+
+  const target = await User.findOne({
+    _id: req.body.user,
+    role: ROLES.DEPARTMENT,
+    department: complaint.department,
+    isActive: true,
+  });
+  if (!target) throw ApiError.badRequest('Choose an active staff member of this department');
+  if (sameId(complaint.handledBy, target._id)) throw ApiError.badRequest(`${target.name} is already handling it`);
+
+  const previous = complaint.handledBy;
+  const previousName = await handlerName(complaint);
+  complaint.handledBy = target._id;
+  complaint.claimedAt = new Date();
+  complaint.timeline.push({
+    status: complaint.status,
+    remark: `Given to ${target.name} by ${req.user.name}${previousName ? ` (was ${previousName})` : ''}`,
+    by: req.user._id,
+  });
+  await complaint.save();
+
+  if (!sameId(target._id, req.user._id)) {
+    await notify(target._id, {
+      type: N.ASSIGNED,
+      title: 'A complaint was given to you',
+      message: `${complaint.complaintNo}: ${complaint.title}`,
+      complaint: complaint._id,
+    });
+  }
+  if (previous && !sameId(previous, req.user._id)) {
+    await notify(previous, {
+      type: N.ASSIGNED,
+      title: 'A complaint was moved to someone else',
+      message: `${complaint.complaintNo} is now handled by ${target.name}`,
+      complaint: complaint._id,
+    });
+  }
+
+  await populateDetail(complaint);
+  sendSuccess(res, { message: `${target.name} is now handling this complaint`, data: complaint });
+};
+
 // PATCH /api/complaints/:id/status  (admin, department) { status, remark }
 // Allowed: Assigned -> In Progress -> Resolved -> Closed (Closed: admin only)
 // To resolve with proof files use PATCH /:id/resolve instead.
 export const updateStatus = async (req, res) => {
-  const complaint = await findVisible(req.params.id, req.user);
+  let complaint = await findVisible(req.params.id, req.user);
   const next = req.body.status;
   const allowed = STATUS_FLOW[complaint.status] || [];
 
@@ -350,6 +543,8 @@ export const updateStatus = async (req, res) => {
   if (next === STATUS.CLOSED && !isAdmin(req.user)) {
     throw ApiError.forbidden('Only an administrator or the complainant (by giving feedback) can close a complaint');
   }
+  // Department staff: only the person handling it. Starting work on an unclaimed complaint claims it.
+  complaint = await claimForAction(complaint, req.user);
 
   // Resolving through this endpoint works too (no proof files): the remark becomes the note
   if (next === STATUS.RESOLVED) {
@@ -426,7 +621,7 @@ async function markResolved(complaint, user, { note, proof }) {
 // PATCH /api/complaints/:id/resolve  (admin, department) multipart/form-data
 // fields: note? (what was done), proof[]? (up to 3 photos/PDFs of the finished work). Both optional.
 export const resolve = async (req, res) => {
-  const complaint = await findVisible(req.params.id, req.user);
+  let complaint = await findVisible(req.params.id, req.user);
   if (complaint.status !== STATUS.IN_PROGRESS) {
     throw ApiError.badRequest(
       complaint.status === STATUS.ASSIGNED
@@ -434,10 +629,11 @@ export const resolve = async (req, res) => {
         : `A complaint that is ${complaint.status} cannot be marked resolved`
     );
   }
+  complaint = await claimForAction(complaint, req.user);
 
   // Files are saved only now, after validation and the status check have passed
   const proof = await saveEvidence(req.files);
-  await markResolved(complaint, req.user, { note: req.body.note, proof });
+  await markResolved(complaint, req.user, { note: req.body?.note, proof });
   sendSuccess(res, {
     message: proof.length ? 'Marked as resolved with proof' : 'Marked as resolved',
     data: complaint,
@@ -466,7 +662,8 @@ export const reopen = async (req, res) => {
   await complaint.save();
 
   const preview = reason.length > 120 ? `${reason.slice(0, 117)}...` : reason;
-  await notify([complaint.department && { department: complaint.department }, { role: ROLES.ADMIN }], {
+  // The staff member who handled it gets it back (or the whole department if nobody claimed it)
+  await notify([deptRecipients(complaint), { role: ROLES.ADMIN }], {
     type: N.REOPENED,
     title: 'Complaint reopened: not fixed yet',
     message: `${complaint.complaintNo}: ${preview}`,
@@ -513,6 +710,8 @@ export const addResponse = async (req, res) => {
   if (isDept(req.user) && complaint.status === STATUS.SUBMITTED) {
     throw ApiError.badRequest('This complaint has not been assigned yet');
   }
+  // Department: the person handling it, the person in charge, or anyone while it is unclaimed
+  await checkHandler(complaint, req.user, { picOverride: true });
 
   const { message } = req.body;
   const preview = message.length > 120 ? `${message.slice(0, 117)}...` : message;
@@ -522,7 +721,7 @@ export const addResponse = async (req, res) => {
 
   if (isComplainant(req.user)) {
     // Student/staff replied: tell whoever is handling it (department, or the admin if not assigned yet)
-    await notify(complaint.department ? { department: complaint.department._id } : { role: ROLES.ADMIN }, {
+    await notify(deptRecipients(complaint) || { role: ROLES.ADMIN }, {
       type: N.RESPONSE,
       title: `New message from ${req.user.name}`,
       message: `${complaint.complaintNo}: ${preview}`,
@@ -541,7 +740,7 @@ export const addResponse = async (req, res) => {
   });
   // The admin wrote on a complaint a department is handling: keep the department in the loop
   if (isAdmin(req.user) && complaint.department) {
-    await notify({ department: complaint.department._id }, {
+    await notify(deptRecipients(complaint), {
       type: N.RESPONSE,
       title: 'The administrator wrote to the complainant',
       message: `${complaint.complaintNo}: ${preview}`,
@@ -567,7 +766,7 @@ export const giveFeedback = async (req, res) => {
   complaint.timeline.push({ status: STATUS.CLOSED, remark: `Closed with a rating of ${rating}/5`, by: req.user._id });
   await complaint.save();
 
-  await notify([{ role: ROLES.ADMIN }, complaint.department && { department: complaint.department }], {
+  await notify([{ role: ROLES.ADMIN }, deptRecipients(complaint)], {
     type: N.FEEDBACK,
     title: 'Feedback received',
     message: `${complaint.complaintNo} rated ${rating} of 5`,

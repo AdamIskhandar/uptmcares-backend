@@ -71,6 +71,11 @@ const complaintSchema = new mongoose.Schema(
     department: { type: ObjectId, ref: 'Department' },
     // true when the complaint was routed automatically to its category's default department
     autoAssigned: { type: Boolean, default: false },
+    // The department staff member who claimed the complaint. Only they (or their person in
+    // charge, or an admin) can work on it, so two staff never handle the same complaint.
+    // Empty = not claimed yet. Cleared when the complaint moves to another department.
+    handledBy: { type: ObjectId, ref: 'User', default: null },
+    claimedAt: Date,
     status: { type: String, enum: Object.values(STATUS), default: STATUS.SUBMITTED },
     evidence: [evidenceSchema],
     timeline: [timelineSchema],
@@ -97,6 +102,7 @@ const complaintSchema = new mongoose.Schema(
 
 complaintSchema.index({ status: 1 });
 complaintSchema.index({ department: 1, status: 1 });
+complaintSchema.index({ handledBy: 1, status: 1 });
 complaintSchema.index({ complainant: 1, createdAt: -1 });
 
 // Days between submission and resolution (used by reports)

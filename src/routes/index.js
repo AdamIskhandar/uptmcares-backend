@@ -8,6 +8,7 @@ import complaintRoutes from './complaintRoutes.js';
 import notificationRoutes from './notificationRoutes.js';
 import dashboardRoutes from './dashboardRoutes.js';
 import reportRoutes from './reportRoutes.js';
+import teamRoutes from './teamRoutes.js';
 
 const router = Router();
 
@@ -27,5 +28,6 @@ router.use('/complaints', complaintRoutes);
 router.use('/notifications', notificationRoutes);
 router.use('/dashboard', dashboardRoutes);
 router.use('/reports', reportRoutes);
+router.use('/team', teamRoutes);
 
 export default router;
